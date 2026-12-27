@@ -134,7 +134,7 @@ const CONFIG = {
   sky: {
     night: { top:'#060b1e', mid:'#12224a', low:'#41618f', ambient:'#4f78b8', ambientI:.60, key:'#9dc4ff', keyI:.46, lamps:1, stars:1 },
     dawn:  { top:'#34487c', mid:'#a47f9f', low:'#ffc49a', ambient:'#8492c8', ambientI:.72, key:'#ffcfae', keyI:.72, lamps:.85, stars:.12 },
-    day:   { top:'#3f78bd', mid:'#83b0dc', low:'#d8e8f2', ambient:'#9dbdea', ambientI:.80, key:'#fff0dc', keyI:1.0, lamps:.42, stars:0 },
+    day:   { top:'#3263b8', mid:'#a3b0e6', low:'#ffcfb4', ambient:'#97b4ea', ambientI:.76, key:'#ffe2b8', keyI:1.02, lamps:.62, stars:0 },
     dusk:  { top:'#1c2450', mid:'#6d456f', low:'#f0935a', ambient:'#6f6bb0', ambientI:.66, key:'#ffb385', keyI:.68, lamps:1, stars:.35 },
   },
 };
@@ -196,6 +196,7 @@ const NOISE = /* glsl */`
 /* ───────────────────────────── THE WINTER EVENING ───────────────── */
 // The big world outside is the little one's sky: a blurred valley as a function of direction,
 // used by the backdrop and by the snow on the table where it fades away into it.
+const uTime = { value: 0 }, uMagic = { value: 99 };              // seconds since a world last appeared: lamps wake, gold dust rises, light runs round the brass
 const outU = { uOutTop: { value: new THREE.Color() }, uOutMid: { value: new THREE.Color() }, uOutLow: { value: new THREE.Color() }, uLand: { value: null } };
 const outTo = { uOutTop: new THREE.Color(), uOutMid: new THREE.Color(), uOutLow: new THREE.Color() };      // it follows the sky in the glass slowly, never in a jump
 const ROOM = /* glsl */`
@@ -236,15 +237,52 @@ outU.uLand.value = (() => {
   renderer.setRenderTarget(rt); renderer.render(s, camera); renderer.setRenderTarget(null); mat.dispose(); return rt.texture;
 })();
 
+// Moon, stars and northern lights. x, y: where the moon hangs, z: its radius.
+const heavens = { uTime, uMoon: { value: new THREE.Vector3(-.074, .034, .0135) }, uMoonCol: { value: new THREE.Color() }, uNight: { value: 0 }, uVeils: { value: 0 } };
+Object.assign(outTo, { moon: new THREE.Color(), night: 0, veils: 0, shine: new THREE.Color() });
 scene.add((() => {
   const m = new THREE.Mesh(new THREE.SphereGeometry(40, 48, 32), new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, uniforms: outU,
+    side: THREE.BackSide, depthWrite: false, uniforms: { ...outU, ...heavens },
     vertexShader: `varying vec3 vW; void main(){ vW=(modelMatrix*vec4(position,1.)).xyz; gl_Position=projectionMatrix*viewMatrix*vec4(vW,1.); }`,
-    fragmentShader: `varying vec3 vW; ${ROOM} void main(){ gl_FragColor=vec4(room(normalize(vW-cameraPosition)),1.); }`,
+    fragmentShader: /* glsl */`varying vec3 vW; uniform vec3 uMoon,uMoonCol; uniform float uTime,uNight,uVeils; ${NOISE} ${ROOM}
+      void main(){ vec3 d=normalize(vW-cameraPosition), c=room(d); float az=atan(d.x,-d.z), y=d.y;
+        if(y>-.09){
+          vec4 l=textureLod(uLand,vec2(az/6.2831853+.5,(y+.30)/.62),0.); float open=(1.-l.r)*(1.-l.g)*(1.-l.b), low=smoothstep(-.088,-.02,y);
+          if(uVeils>.01){                                                    // the northern lights reach out of the glass
+            float x=az*3.2, sway=sin(x*1.3+uTime*.07)*.022+sin(x*2.9-uTime*.05)*.012, up=y-(-.012+sway), band=smoothstep(-.012,.012,up)*exp(-max(up,0.)*19.);
+            float rays=.45+.75*vnoise(vec3(az*26.+sway*60.,y*1.5,uTime*.12)), big=smoothstep(.22,.70,vnoise(vec3(az*2.6+3.,1.,uTime*.05)));
+            float up2=y-(.038-sway*.8), band2=smoothstep(-.010,.016,up2)*exp(-max(up2,0.)*24.);
+            c+=uVeils*low*(.25+.75*open)*rays*(mix(vec3(.05,.62,.36),vec3(.30,.16,.62),smoothstep(.0,.075,up))*band*(.25+big)*.85+mix(vec3(.04,.42,.44),vec3(.34,.12,.50),smoothstep(.0,.06,up2))*band2*(1.-big*.5)*.60); }
+          if(uNight>.01){
+            vec2 q=vec2(az,y)*30., i=floor(q), f=fract(q)-.5; float h=hash31(vec3(i,5.)); f-=(vec2(hash31(vec3(i,8.)),hash31(vec3(i,13.)))-.5)*.7;
+            float a=pow(h,5.)*(.62+.38*sin(uTime*(.6+h)+h*60.)); c+=vec3(.74,.85,1.)*uNight*open*smoothstep(-.03,.05,y)*a*(1.-uVeils*.4)*(smoothstep(.055,.020,length(f))*.95+exp(-dot(f,f)*260.)*.18);
+            float n=floor(uTime/17.), k=fract(uTime/17.)*17.-6.;             // now and then a falling star
+            if(k>0.&&k<1.5){ vec2 o=vec2((hash11(n+2.)-.5)*.30,.088+hash11(n+5.)*.02), v=vec2(hash11(n+9.)<.5?-1.:1.,-.34); vec2 w=vec2(az,y)-o-v*k*.12; float L=length(v), t=dot(w,v)/L, side=abs(w.x*v.y-w.y*v.x)/L;
+              c+=vec3(.86,.93,1.)*uNight*open*smoothstep(.0,.2,k)*smoothstep(1.5,.9,k)*smoothstep(.0011,.0,side)*smoothstep(-.085,0.,t)*step(t,.0)*1.5; } }
+          float m=length(vec2(az-uMoon.x,y-uMoon.y)); vec3 face=uMoonCol*(.90+.22*vnoise(vec3((vec2(az,y)-uMoon.xy)*190.,2.)));
+          c+=uMoonCol*(exp(-m*26.)*.24+exp(-m*7.)*.075)*(.35+.65*open)*low; c=mix(c,face,smoothstep(uMoon.z*1.10,uMoon.z*.88,m)*open*(1.-l.a*.35)); }
+        gl_FragColor=vec4(c,1.); }`,
   }));
   m.renderOrder = -10; m.frustumCulled = false;
   return m;
 })());
+
+// Quiet snowfall around the table. It moves in the shader alone; the part behind the globe is drawn before it, the part in front after it.
+const flurry = (() => {
+  const N = PHONE ? 130 : 230, rnd = rng(61), a = new Float32Array(N * 3), b = new Float32Array(N * 3); for (let i = 0; i < N; i++) { a.set([rnd(), rnd(), rnd()], i * 3); b.set([rnd(), rnd(), rnd()], i * 3); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); g.setAttribute('aRnd', new THREE.BufferAttribute(b, 3));
+  const u = { uTime, uPx: { value: 1 }, uTint: { value: new THREE.Color() }, uShow: { value: 1 } };
+  for (const front of [0, 1]) { const m = new THREE.Points(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, premultipliedAlpha: true, uniforms: u,
+    vertexShader: /* glsl */`attribute vec3 aRnd; uniform float uTime,uPx; varying float vA;
+      void main(){ vec3 p=vec3(position.x*11.-5.5,0.,position.z*13.-7.5); float f=.10+.13*aRnd.x; p.y=mod(position.y*5.2-uTime*f,5.2)-.02;
+        p.x=mod(p.x+uTime*.055+sin(uTime*(.25+aRnd.y*.3)+aRnd.z*6.3)*.16+5.5,11.)-5.5; p.z+=cos(uTime*(.2+aRnd.z*.3)+aRnd.y*6.3)*.14;
+        vec4 v=viewMatrix*vec4(p,1.); gl_Position=projectionMatrix*v; float mid=-(viewMatrix*vec4(0.,1.4,0.,1.)).z, z=-v.z;
+        float own=.010+.010*aRnd.y, blur=abs(1.-z/mid)*.055/(z/mid), px=max((own+blur)*2.*uPx/z,1.5);
+        gl_PointSize=min(px,64.); vA=min(own*own/((own+blur)*(own+blur))*2.4,.85)*smoothstep(0.,.25,p.y)*smoothstep(5.2,4.4,p.y)*smoothstep(1.6,3.,z);
+        if((z<mid?1.:0.)!=${front}.||(${front}==1&&length(p.xz)<1.3)) gl_Position=vec4(2.,2.,2.,1.); }`,
+    fragmentShader: `uniform vec3 uTint; uniform float uShow; varying float vA; void main(){ float r=length(gl_PointCoord*2.-1.), a=smoothstep(1.,.35,r)*vA*uShow; gl_FragColor=vec4(uTint*a,a*.7); }` })); m.frustumCulled = false; m.renderOrder = front ? 12 : -8; scene.add(m); }
+  return u;
+})();
 
 // Out-of-focus lights: a small town down in the valley, and one string of lanterns hung between the firs.
 const bokeh = (() => {
@@ -352,7 +390,7 @@ const uBase = { value: new THREE.Vector3() }, uBaseUp = { value: new THREE.Vecto
 const uSkyGlow = { value: new THREE.Color() }, glowTarget = new THREE.Color();   // light spilling out of the little sky, always changing slowly
 const uGift = { value: 0 };                                    // 0 while the globe is still inside its box
 const uVeil = { value: 0 };                                    // during a whiteout the miniatures cast no shadow on the table
-const uProps = { value: null }, uDrift = { value: null }, tableU = { uGrow: { value: 0 }, uLit: { value: 0 } };      // the wreath's shade and lights, the drifted snow
+const uProps = { value: null }, uDrift = { value: null }, tableU = { uGrow: { value: 0 }, uLit: { value: 0 }, uTurn: { value: 0 }, uShine: { value: new THREE.Color(0, 0, 0) }, uTime };      // the wreath's shade and lights, the drifted snow
 const table = (() => {
   const SIZE = 8;
   const patch = new THREE.PlaneGeometry(SIZE, SIZE).rotateX(-Math.PI / 2);
@@ -377,7 +415,7 @@ const table = (() => {
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvWP=(modelMatrix*vec4(transformed,1.)).xyz;');
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
-      varying vec3 vWP; uniform vec3 uGlass,uSkyGlow,uBase,uBaseUp; uniform float uVeil,uGift,uGrow,uLit; uniform sampler2D uProps,uDrift; float drift=0.; ${ROOM}`)
+      varying vec3 vWP; uniform vec3 uGlass,uSkyGlow,uBase,uBaseUp; uniform float uVeil,uGift,uGrow,uLit,uTurn,uTime; uniform vec3 uShine; uniform sampler2D uProps,uDrift; float drift=0.; ${NOISE} ${ROOM}`)
       .replace('#include <map_fragment>', /* glsl */`#include <map_fragment>
       {
         float r=length(vWP.xz*vec2(1.,.94)), h=texture2D(uDrift,vMapUv).r;
@@ -423,6 +461,14 @@ const table = (() => {
         reflectedLight.indirectDiffuse+=uGift*diffuseColor.rgb*uSkyGlow*.55*exp(-max(r-1.,0.)*1.5)*contact;
         reflectedLight.indirectDiffuse+=drift*diffuseColor.rgb*(uOutLow*.55+uOutMid*.25)*contact;      // the evening lies blue on the snow
         reflectedLight.indirectDiffuse+=diffuseColor.rgb*vec3(1.,.47,.15)*props.g*uLit*uGrow*1.25;
+        // small stars of light leave the globe like a night lamp and wander over the snow
+        if(uGift>0.&&r>1.02&&r<7.){ vec3 pd=vWP-uGlass; float cs=cos(uTurn), sn=sin(uTurn); pd.xz=vec2(cs*pd.x-sn*pd.z,sn*pd.x+cs*pd.z); float el=atan(length(pd.xz),-pd.y), row=floor(el*8.);
+          vec2 g=vec2(atan(pd.x,pd.z)*5.0929582+.5*mod(row,2.),el*8.), i=floor(g), f=fract(g)-.5; i.x=mod(i.x,32.); float a=hash31(vec3(i,3.)), b=hash31(vec3(i,7.));
+          f-=(vec2(b,hash31(vec3(i,11.)))-.5)*.40; f*=vec2(sin(el)*.19635,.125); float size=mix(.012,.027,a*a), q=length(f);
+          float spot=smoothstep(size*1.25,size*.55,q)*step(.34,b)*(.62+.38*sin(uTime*(.35+a*.5)+b*40.))+exp(-q*q*900.)*.10;
+          reflectedLight.indirectDiffuse+=uGift*diffuseColor.rgb*uShine*(spot*1.15*exp(-max(r-1.2,0.)*.34)+.30*exp(-max(r-1.,0.)*.75))*smoothstep(1.04,1.45,r)*mix(1.5,1.,drift); }
+        if(drift>.3){ vec2 c0=vWP.xz*46., ci=floor(c0), cf=fract(c0)-.5; float n=hash31(vec3(ci,2.)); cf-=(vec2(hash31(vec3(ci,4.)),hash31(vec3(ci,6.)))-.5)*.6;
+          float tw=pow(max(sin(n*420.+uTime*(.25+n*.5)+dot(V.xz,vec2(37.,23.))*(1.+n)),0.),18.); totalEmissiveRadiance+=drift*uGift*step(.80,n)*tw*smoothstep(.20,.04,length(cf))*mix(vec3(.75,.88,1.1),vec3(1.1,.85,.55),step(.93,n))*1.15*smoothstep(7.,2.5,r); }
       }`)
       .replace('#include <opaque_fragment>', `
         float far=smoothstep(2.4,8.2,length(vWP.xz*vec2(.92,1.)));
@@ -502,6 +548,9 @@ const brass = veiled(new THREE.MeshStandardMaterial({ color: '#e6b565', metalnes
   for (const x of [.5, 1]) { flake(W * x - (x === 1 ? 0 : 0), m - 34, 30, 5); g.beginPath(); g.arc(W * x, m + 42, 6, 0, 7); g.arc(W * x, m + 74, 4, 0, 7); g.fill(); } flake(0, m - 34, 30, 5); g.beginPath(); g.arc(0, m + 42, 6, 0, 7); g.arc(0, m + 74, 4, 0, 7); g.fill();
   const tex = new THREE.CanvasTexture(c); tex.wrapS = THREE.RepeatWrapping; tex.repeat.set(8, 1); tex.anisotropy = 8;
   const mat = veiled(brass.clone()); Object.assign(mat, { alphaMap: tex, bumpMap: tex, bumpScale: .6, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, roughness: .36, envMapIntensity: 2.6 }); mat.color.set('#eebb6a'); mat.emissive.set('#7a4a16'); mat.emissiveIntensity = .55;
+  const base = mat.onBeforeCompile; mat.onBeforeCompile = s => { base(s); s.uniforms.uMagic = uMagic; s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uMagic;')
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      { float t=uMagic-.3-abs(fract(vAlphaMapUv.x/8.+.5)-.5)*4.6; totalEmissiveRadiance+=vec3(1.,.50,.15)*smoothstep(0.,.35,t)*exp(-max(t,0.)*.62)*1.5; }`); }; mat.customProgramCacheKey = () => 'inlay';
   const P = (y, o) => new THREE.Vector2(bandRadius(y) + o, y), band = new THREE.Mesh(new THREE.LatheGeometry([P(BAND.y0 + .006, .0012), P(BAND.y1 - .006, .0012)], 160), mat); band.receiveShadow = true; band.renderOrder = -1; globe.add(band);
   const N = 132, beads = new THREE.InstancedMesh(new THREE.SphereGeometry(.0112, 10, 8), brass, N), M = new THREE.Matrix4();
   for (let i = 0; i < N; i++) { const a = i / N * Math.PI * 2; beads.setMatrixAt(i, M.makeTranslation(Math.sin(a) * .893, .4405, Math.cos(a) * .893)); } beads.frustumCulled = false; globe.add(beads);
@@ -627,7 +676,6 @@ function buildPlate(fontStack) {
 }
 
 /* ───────────────────────────── LITTLE SKY ───────────────────────── */
-const uTime = { value: 0 };
 const skyU = { uTop: { value: new THREE.Color() }, uMid: { value: new THREE.Color() }, uLow: { value: new THREE.Color() }, uStars: { value: 0 }, uAurora: { value: 0 }, uTime };
 const GLOWS = 8;
 const worldU = {   // light that exists only inside the glass
@@ -1500,13 +1548,16 @@ const cat = (() => {
 })();
 
 /* ───────────────────────────── WORLDS ───────────────────────────── */
-const makers = [buildIstanbul, buildWeingarten, buildMeeting], worlds = [null, null, null]; let world = null, hour = 12;
+const makers = [buildIstanbul, buildWeingarten, buildMeeting], worlds = [null, null, null]; let world = null, hour = 12, lampsNow = 1;
 function applySky() {
   setSky(world.night ? 0 : hour);
   const low = skyU.uLow.value, bright = low.r * .3 + low.g * .55 + low.b * .15, dim = .95 / (1 + bright * 1.55);                    // the evening outside stays quieter than the one in the glass
-  outTo.uOutTop.copy(skyU.uTop.value).multiplyScalar(dim); outTo.uOutMid.copy(skyU.uMid.value).multiplyScalar(dim); outTo.uOutLow.copy(low).lerp(skyU.uMid.value, .46 * smooth(.10, .42, bright)).multiplyScalar(dim);
+  outTo.uOutTop.copy(skyU.uTop.value).multiplyScalar(dim); outTo.uOutMid.copy(skyU.uMid.value).multiplyScalar(dim); outTo.uOutLow.copy(low).lerp(skyU.uMid.value, .46 * smooth(.10, .42, bright) * (1 - .55 * smooth(.45, .75, bright))).multiplyScalar(dim);
+  { const noon = smooth(.45, .75, bright); outTo.uOutTop.lerp(blendColor.set('#4f80d2').multiplyScalar(.66), noon); outTo.uOutMid.lerp(blendColor.set('#b9a0d2').multiplyScalar(.70), noon); outTo.uOutLow.lerp(blendColor.set('#ffb298').multiplyScalar(.72), noon); }      // by day the low winter sun turns the valley rose
   if (world.aurora) { outTo.uOutLow.lerp(blendColor.set('#1d6a66'), .34); outTo.uOutMid.lerp(blendColor.set('#143a55'), .30); }
-  outTo.env = lerp(.60, .92, smooth(.1, .6, bright)); outTo.lamps = .45 + .55 * worldU.uLamp.value;
+  outTo.env = lerp(.60, .92, smooth(.1, .6, bright)); outTo.lamps = .45 + .55 * worldU.uLamp.value; lampsNow = worldU.uLamp.value;
+  outTo.night = skyU.uStars.value; outTo.veils = world.aurora ? 1 : 0; const day = smooth(.10, .45, bright); outTo.moon.set('#dbe6ff').multiplyScalar(1.02).lerp(blendColor.set('#ffd89a').multiplyScalar(2.1), day);
+  outTo.shine.setRGB(1, .56, .22).lerp(blendColor.setRGB(.42, .95, .62), world.aurora ? .55 : 0).multiplyScalar(lerp(1.15, .42, day));
   if (world.aurora) { worldU.uAmbient.value.lerp(blendColor.set('#3f8f86'), .20).multiplyScalar(.80); glowTarget.lerp(blendColor.set('#1f6f62'), .30); }
 }
 // Everything a world needs is built and measured once, before it is ever seen: the first one now, the others while the box waits.
@@ -1551,11 +1602,24 @@ const whiteout = (() => {
       else if (phase === 'full') {
         t += dt; seen++;
         if (!swapped && seen > 3 && t > W.hold * .35) { swapped = true; index = (index + 1) % worlds.length; enter(index); renderer.shadowMap.needsUpdate = true; snow.scatter(); this.onSwap?.(index); seen = 0; }
-        else if (swapped && seen > 3 && t > W.hold) phase = 'opening';
+        else if (swapped && seen > 3 && t > W.hold) { phase = 'opening'; uMagic.value = -.5; sound.shimmer(1.1); }
       } else if (phase === 'opening') { u.uCover.value = Math.max(0, u.uCover.value - dt / (W.open * fade)); if (!u.uCover.value) phase = 'clear'; }
       fog.visible = u.uCover.value > 0; uVeil.value = smooth(0, .8, u.uCover.value);
     },
   };
+})();
+
+// Gold dust: whenever a world appears it rises once around it in a slow spiral and is gone.
+const stardust = (() => {
+  const N = PHONE ? 150 : 220, rnd = rng(88), a = new Float32Array(N * 3); for (let i = 0; i < N * 3; i++) a[i] = rnd();
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); const u = { uMagic, uPx: { value: 1 } };
+  const m = new THREE.Points(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: u,
+    vertexShader: /* glsl */`uniform float uMagic,uPx; varying float vA;
+      void main(){ float t=(uMagic-position.x*2.6)/(3.0+position.y*1.6), e=clamp(t,0.,1.), y=mix(-.50,.80,e*(2.-e)), w=sqrt(max(.86-y*y,0.));
+        float r=w*mix(.62,.97,position.z)*mix(1.,.55,e*e), a=position.y*.9+floor(position.z*3.)*2.0944+e*5.2; vec3 p=vec3(sin(a)*r,y+sin(e*9.+position.x*6.)*.02,cos(a)*r);
+        vec4 v=modelViewMatrix*vec4(p,1.); gl_Position=projectionMatrix*v; vA=t<=0.||t>=1.?0.:sin(3.14159*pow(t,.7))*(.45+.55*sin(uMagic*(5.+position.y*6.)+position.x*50.)); gl_PointSize=(.026+.040*position.y*position.y)*uPx/-v.z*1.4; if(vA<=0.) gl_Position=vec4(2.,2.,2.,1.); }`,
+    fragmentShader: `varying float vA; void main(){ vec2 p=gl_PointCoord*2.-1.; float d=dot(p,p); gl_FragColor=vec4(vec3(1.,.62,.24)*(exp(-d*34.)*2.2+exp(-d*6.)*.26)*(1.-smoothstep(.6,1.,d))*max(vA,0.),1.); }` }));
+  m.frustumCulled = false; m.renderOrder = 6; inside.add(m); return { m, u };
 })();
 
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1582,6 +1646,7 @@ const glassFront = new THREE.Mesh(glassGeo, new THREE.ShaderMaterial({
       float edge=smoothstep(.80,.98,rim);
       float side=.5+.5*dot(N,${glv(KEY_DIR)});
       vec3 lit=mix(vec3(.16,.26,.48),vec3(.95,.62,.36),side*side)*edge*.34+uSkyGlow*edge*.16;
+      vec3 film=.5+.5*cos(6.2831853*(rim*1.35+N.y*.42+N.x*.16+vec3(0.,.33,.67))); lit+=film*smoothstep(.42,.90,rim)*(1.-smoothstep(.95,1.,rim))*.085;      // thin as a soap bubble
       gl_FragColor=vec4(e*F+lit,band*.20+edge*.20); }`,
 }));
 glassFront.renderOrder = 10;
@@ -1757,7 +1822,7 @@ const snow = (() => {
   const points = new THREE.Points(geo, new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, premultipliedAlpha: true, uniforms: { ...worldU, uPx },
     vertexShader: /* glsl */`attribute vec3 aVel; attribute vec2 aLook; varying vec4 vC; varying vec4 vS; varying float vR;
-      uniform vec3 uKeyTint,uAmbient; ${GLOW_PARS} uniform float uPx;
+      uniform vec3 uKeyTint,uAmbient; ${GLOW_PARS} uniform float uPx,uTime; varying float vG;
       void main(){
         vec4 v=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*v;
         float size=max(aLook.x*2.*uPx/-v.z,.01), real=size; size=max(size,1.7);      // never thinner than a pixel, only fainter
@@ -1769,13 +1834,17 @@ const snow = (() => {
         float deep=smoothstep(-1.,1.,(viewMatrix*vec4(mat3(modelMatrix)*position,0.)).z);          // nearer flakes read brighter
         if(aVel.y<-50.) gl_Position=vec4(2.,2.,2.,1.);                   // it landed on water and melted
         float a=min(1.,real*real/(size*size)*1.5)*mix(.62,.96,deep)/(1.+s*.55);
-        vC=vec4(min(c,vec3(1.1)),a); }`,
-    fragmentShader: /* glsl */`varying vec4 vC; varying vec4 vS; varying float vR;
+        vC=vec4(min(c,vec3(1.1)),a); vG=0.;
+        if(aLook.y>.86&&aVel.y>-50.){                                    // a few flecks of mica turn over in the liquid and catch the light for a blink
+          float k=(aLook.y-.86)*7.14, turn=uTime*(.55+k*.9)+k*170.+dot(position,vec3(9.,13.,11.))+dot(normalize(cameraPosition),vec3(14.,9.,14.)); vG=pow(max(sin(turn),0.),26.);
+          if(vG>.02){ float own=gl_PointSize; gl_PointSize=max(own,vG*.105*uPx/-v.z); vR*=gl_PointSize/own; vC.rgb=mix(vC.rgb,mix(vec3(1.25,.92,.52),vec3(.92,1.08,1.28),step(.5,fract(k*9.))),vG); vC.a=mix(vC.a,1.,vG); } } }`,
+    fragmentShader: /* glsl */`varying vec4 vC; varying vec4 vS; varying float vR; varying float vG;
       void main(){ vec2 q=(gl_PointCoord*2.-1.)*vR; q.y=-q.y; vec2 d=vS.xy;
         q=vec2(dot(q,d),dot(q,vec2(-d.y,d.x))); q.x=sign(q.x)*max(abs(q.x)-(vS.z-1.),0.);
         float t=atan(q.y,q.x), r=length(q)*(1.+.10*sin(t*3.+vS.w*40.)+.07*sin(t*5.-vS.w*23.));
         float along=abs(dot((gl_PointCoord*2.-1.)*vec2(1.,-1.)*vR,d))/vS.z;                       // moving flakes thin out toward the ends
-        float a=pow(clamp(1.-r*r*.86,0.,1.),1.4)*mix(1.,1.-along*along*.8,min(vS.z-1.,1.))*vC.a*1.12; gl_FragColor=vec4(vC.rgb*a,a); }`,
+        float a=pow(clamp(1.-r*r*.86,0.,1.),1.4)*mix(1.,1.-along*along*.8,min(vS.z-1.,1.))*vC.a*1.12; vec3 lit=vC.rgb*a;
+        if(vG>.02){ vec2 p=abs(gl_PointCoord*2.-1.); float ray=exp(-p.x*22.)*exp(-p.y*4.2)+exp(-p.y*22.)*exp(-p.x*4.2); lit+=vC.rgb*ray*vG*.80*(1.-max(p.x,p.y))*1.25; } gl_FragColor=vec4(lit,a); }`,
   }));
   points.frustumCulled = false; points.renderOrder = 5;
 
@@ -1905,10 +1974,10 @@ function resize() {
   if (!innerWidth || !innerHeight) return;            // opened in a background tab: wait for a real size
   const w = innerWidth, h = innerHeight, pr = Math.min(devicePixelRatio || 1, CONFIG.render.maxPixelRatio, quality.now.pr);
   renderer.setPixelRatio(pr); renderer.setSize(w, h, false); post.setSize(Math.round(w * pr), Math.round(h * pr));
-  camera.aspect = w / h; const t = Math.tan(camera.fov * Math.PI / 360);
+  camera.aspect = w / h; heavens.uMoon.value.x = -lerp(.066, .235, smooth(.6, 1.3, camera.aspect)); const t = Math.tan(camera.fov * Math.PI / 360);
   view.fit = Math.max(1.62 / t, 1.17 / (t * camera.aspect)) + .25;      // the whole object, any orientation
   camera.updateProjectionMatrix();
-  snow.uPx.value = smoke.u.uPx.value = h * pr / (2 * t);
+  snow.uPx.value = flurry.uPx.value = stardust.u.uPx.value = smoke.u.uPx.value = h * pr / (2 * t);
 }
 function moveCamera(dt) {
   const k = 1 - Math.exp(-dt * 7);
@@ -1916,7 +1985,7 @@ function moveCamera(dt) {
   target.y = lerp(.98, 1.21, smooth(1, CONFIG.camera.zoomMin, view.zoom) * (view.zoom < 1));   // zooming in settles on the glass
   const make = view.room * smooth(.62, 1.1, camera.aspect); target.y -= make * .15;                                      // a little space for the last line
   const away = gift.S.far; target.y = lerp(target.y, 1.02, away);
-  const d = view.fit * view.zoom * (1 + make * .055) * (1 + away * 1.05), el = view.el + away * .13, az = view.az - away * .22, c = Math.cos(el);
+  const d = view.fit * view.zoom * (1 + make * .055) * (1 + away * 1.05), still = CALM.matches ? 0 : 1 - away, el = view.el + away * .13 + Math.sin(uTime.value * .17) * .010 * still, az = view.az - away * .22 + Math.sin(uTime.value * .13) * .030 * still, c = Math.cos(el);      // the eye never stands quite still
   camera.position.set(target.x + Math.sin(az) * c * d, target.y + Math.sin(el) * d, target.z + Math.cos(az) * c * d);
   camera.lookAt(target);
 }
@@ -2008,6 +2077,7 @@ const makeOrchestra = () => {
       t0 += 1 / ((inn ? 26.5 : 23) + rnd() * 1.2); } });
 
   // The melody, written for this globe: sixteen bars in three, F major. [beats, note] pairs, and a broken chord under each bar.
+  const SHIMMER = [77, 81, 84, 89, 93, 96];                      // a handful of notes for the gold dust, in the key of the song
   const TUNE = [[1, 81, 1, 84, 1, 89], [1.5, 88, 1.5, 86], [1, 86, 1, 82, 1, 86], [3, 84], [1, 81, 1, 84, 1, 89], [1.5, 91, 1.5, 88], [1, 89, 1, 86, 1, 82], [3, 79], [2, 89, 1, 86], [2, 88, 1, 84], [1, 86, 1, 84, 1, 82], [3, 81], [1, 82, 1, 86, 1, 91], [2, 88, 1, 86], [3, 89], [3, 0]];
   const UNDER = [[65, 72, 77], [62, 69, 77], [58, 70, 77], [60, 67, 76], [65, 72, 77], [69, 72, 76], [58, 70, 74], [60, 67, 76], [62, 69, 77], [57, 69, 76], [58, 70, 77], [65, 72, 77], [67, 70, 74], [60, 70, 76], [65, 72, 77], [65, 72, 81]];
 
@@ -2033,6 +2103,7 @@ const makeOrchestra = () => {
     let clock = 0, tick = 0, slow = 0, lastGlass = -9, place = -1, full = null, bar = 0, barAt = 1e9, callA = 0, callB = 0, purrGain = null;
     return {
       ctx, master, glass, horn, gulls, bell,
+      shimmer(wait) { SHIMMER.forEach((n, i) => { const at = ctx.currentTime + wait + i * .17, b = ctx.createBufferSource(), g = gain(S.music * (.34 - i * .028), pan((i & 1 ? .4 : -.4), close)); b.buffer = comb; b.playbackRate.value = Math.pow(2, (n - 84) / 12); g.gain.setTargetAtTime(0, at + .9, .5); b.connect(g); b.start(at); b.stop(at + 4); }); },
       volume(v, tau) { master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setTargetAtTime(v, ctx.currentTime, tau); },
       purr() { const s = ctx.createBufferSource(); this.hush(); purrGain = gain(S.purr, close); s.buffer = throat; s.connect(purrGain); s.start(ctx.currentTime + .12); },
       hush() { if (purrGain) { purrGain.gain.setTargetAtTime(0, ctx.currentTime, .12); purrGain = null; } },
@@ -2072,6 +2143,7 @@ const sound = (() => {
     get muted() { return muted; }, get play() { return play; },
     start(ctx) { try { play = orchestra(ctx); if (!muted) play.volume(CONFIG.sound.volume, 1.4); else settle(); } catch { play = null; } },
     purr() { if (play && !muted) play.purr(); },
+    shimmer(wait) { if (play && !muted && play.ctx.state === 'running') play.shimmer(wait); },
     update(dt) { if (play && play.ctx.state === 'running') play.update(dt, snow.energy, whiteout.index, world.lit > 0, gift.awake); },
   };
 })();
@@ -2149,7 +2221,7 @@ const gift = (() => {
   const S = { far: 1, spot: 0, dim: 1, raise: 0, state: 'closed' }; let t = 0, softly = false, byKey = false;
   const shadowRoom = k => { cam.right = cam.top = lerp(1.55, 2.25, k); cam.left = cam.bottom = -cam.right; cam.updateProjectionMatrix(); };
   const done = () => { if (S.state === 'open') return; S.state = 'open'; S.far = S.raise = 0; S.spot = S.dim = uGift.value = 1; globe.visible = true; shadowRoom(0); scene.remove(box); box.traverse(o => { o.geometry?.dispose(); for (const m of [o.material].flat()) m?.dispose(); }); sheet.forEach(x => x.dispose()); door.remove(); document.body.classList.add('open'); if (byKey) shakeButton.focus(); };
-  const firstSnow = () => { globe.visible = true; snow.first(); };
+  const firstSnow = () => { globe.visible = true; snow.first(); uMagic.value = -2.6; sound.shimmer(3.2); };
   door.addEventListener('click', e => { if (S.state !== 'closed') return; S.state = 'asked'; byKey = e.detail === 0; door.classList.add('gone'); Promise.race([senses.unlock(), new Promise(ok => setTimeout(ok, 9000))]).then(() => { S.state = 'opening'; softly = CALM.matches; }); });
   ribbons.forEach(r => r.relay()); globe.visible = false; shadowRoom(1);
   return {
@@ -2199,11 +2271,14 @@ const quality = (() => {
 let last = 0, raf = 0;
 function follow(dt) {                                          // the evening outside drifts toward the sky in the glass
   const k = dt > 0 ? 1 - Math.exp(-dt * .9) : 1; for (const n of ['uOutTop', 'uOutMid', 'uOutLow']) outU[n].value.lerp(outTo[n], k);
-  scene.environmentIntensity += (outTo.env - scene.environmentIntensity) * k; const l = bokeh.material.uniforms.uLamps; l.value += (outTo.lamps - l.value) * k;
+  scene.environmentIntensity += (outTo.env - scene.environmentIntensity) * k; heavens.uMoonCol.value.lerp(outTo.moon, k); heavens.uNight.value += (outTo.night - heavens.uNight.value) * k; heavens.uVeils.value += (outTo.veils - heavens.uVeils.value) * k * .6; tableU.uShine.value.lerp(outTo.shine, k);
+  flurry.uTint.value.copy(outU.uOutLow.value).lerp(outU.uOutMid.value, .3).addScalar(.22); const l = bokeh.material.uniforms.uLamps; l.value += (outTo.lamps - l.value) * k;
   coolLight.color.copy(outU.uOutLow.value).lerp(outU.uOutMid.value, .4); const top = Math.max(coolLight.color.r, coolLight.color.g, coolLight.color.b, 1e-3); coolLight.color.multiplyScalar(1 / top);
 }
 function draw(dt) {
   uTime.value += dt; bokeh.material.uniforms.uTime.value = uTime.value; follow(dt); if (dt > 0) wreath.update(dt);
+  if (uMagic.value < 60) uMagic.value += dt; const m = uMagic.value; stardust.m.visible = m > 0 && m < 9 && !CALM.matches; tableU.uTurn.value += dt * (CALM.matches ? .006 : .030 + snow.energy * .30);
+  worldU.uLamp.value = lampsNow * (.12 + .88 * smooth(.2, 2.6, m) + .30 * smooth(.8, 2.4, m) * (1 - smooth(2.4, 5.5, m)));      // the windows wake as the snow thins
   if (dt > 0) gift.update(dt); post.u.uSpot.value = gift.S.spot; post.u.uDim.value = gift.S.dim;
   moveCamera(dt);
   if (dt > 0) body.step(dt, view.az);
@@ -2245,7 +2320,7 @@ canvas.classList.add('ready'); window.pageUp();
   await pause(); await pause(); if (idle()) orchestra.tune();
   for (const k of [1, 2]) { const i = (FIRST + k) % 3; await pause(); if (!idle()) return; prepare(i); await pause(); if (!idle()) return; warm(i); }
 })();
-if (DEV) window.__globe = { PHONE, wreath, bokeh, outU, outTo, post, table, THREE, renderer, scene, camera, view, setSky, draw, CONFIG, worldU, keyLight, resize, body, snow, landing, cat, worlds, frost, gift, senses, sound, orchestra, quality, prepare, whiteout, finale, VEILED, enter, applySky, setHour(h) { hour = h; applySky(); uSkyGlow.value.copy(glowTarget); }, get world() { return world; } };
+if (DEV) window.__globe = { PHONE, wreath, bokeh, outU, outTo, post, table, THREE, renderer, scene, camera, view, setSky, draw, CONFIG, worldU, keyLight, resize, body, snow, landing, cat, worlds, frost, gift, senses, sound, orchestra, quality, prepare, uMagic, heavens, tableU, whiteout, finale, VEILED, enter, applySky, setHour(h) { hour = h; applySky(); uSkyGlow.value.copy(glowTarget); }, get world() { return world; } };
 </script>
 </body>
 </html>
