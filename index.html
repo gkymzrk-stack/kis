@@ -46,13 +46,38 @@
     font:600 clamp(26px,3.4vmin + 13px,42px)/1.12 var(--hand,cursive);color:#ffe6bd;text-shadow:0 1px 3px #0a0503,0 0 18px rgba(12,6,3,.85);opacity:0;transition:opacity 1s ease}
   #final.on{opacity:1;transition:opacity 3.2s ease}
   @media (max-height:520px){#shake{left:auto;transform:none;right:calc(22px + env(safe-area-inset-right))}}
+  #wait{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:0 28px;text-align:center;color:#f3d9ae;font:400 17px/1.45 system-ui,sans-serif;background:#060912;transition:opacity 1s ease;pointer-events:none}
+  #wait i{width:14px;height:14px;border-radius:50%;background:#ffd08a;box-shadow:0 0 26px 9px rgba(255,176,92,.45);animation:glow 1.8s ease-in-out infinite}
+  @keyframes glow{0%,100%{opacity:.35;transform:scale(.75)}50%{opacity:1;transform:scale(1.15)}}
+  #wait p{margin:0;max-width:22em} #wait small{opacity:.55;font-size:13px;overflow-wrap:anywhere}
+  #wait button{pointer-events:auto;min-height:46px;padding:0 24px;border-radius:23px;border:1px solid rgba(232,184,110,.5);background:rgba(16,22,40,.6);color:inherit;font:inherit;cursor:pointer}
+  #wait button:focus-visible{outline:2px solid #ffd798;outline-offset:4px}
+  #wait.done{opacity:0}
 </style>
-<script type="importmap">
-{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.min.js"}}
-</script>
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.min.js" crossorigin>
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.core.min.js" crossorigin>
 </head>
 <body>
 <canvas id="scene" role="img"></canvas>
+<div id="wait" role="status"><i></i><p></p></div>
+<script>
+// Runs before everything else, in any browser: shows that the page is on its way, and says so if it cannot open.
+(function () {
+  var box = document.getElementById('wait'), text = box.querySelector('p'), KEY = 'globe-opening', store = null, over = false;
+  try { store = sessionStorage; } catch (e) {}
+  function keep(on) { try { on ? store.setItem(KEY, '1') : store.removeItem(KEY); } catch (e) {} }
+  try { window.LITE = store.getItem(KEY) === '1'; } catch (e) {}      // the last try never finished: the phone ran out of memory, so start lighter
+  keep(true); addEventListener('pagehide', function () { keep(false); });
+  var slow = setTimeout(function () { text.textContent = 'Yükleniyor…'; }, 2500), late = setTimeout(function () { fail('zaman aşımı'); }, 60000);
+  function fail(why) {
+    if (over) return; over = true; clearTimeout(slow); clearTimeout(late); box.setAttribute('role', 'alert'); box.querySelector('i').remove();
+    text.textContent = 'Açılamadı. Bağlantıyı Safari ya da Chrome’da açmayı dene.';
+    var b = document.createElement('button'), s = document.createElement('small'); b.type = 'button'; b.textContent = 'Yeniden dene'; b.onclick = function () { location.reload(); }; s.textContent = String(why || '').slice(0, 140); box.append(b, s);
+  }
+  addEventListener('error', function (e) { if (e.message && e.message !== 'Script error.') fail(e.message); }); addEventListener('unhandledrejection', function (e) { fail(e.reason && e.reason.message || e.reason); });
+  window.pageUp = function () { over = true; clearTimeout(slow); clearTimeout(late); keep(false); box.classList.add('done'); setTimeout(function () { box.remove(); }, 1200); };
+})();
+</script>
 <button id="open" type="button"><span></span></button>
 <button id="shake" type="button"></button>
 <button id="sound" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.2L12 18.6V5.4L7.2 9.5z"/><path class="wave" d="M15.2 9.2a4 4 0 0 1 0 5.6M17.8 6.8a7.4 7.4 0 0 1 0 10.4"/><path class="cut" d="M15.6 9.8l4.6 4.6M20.2 9.8l-4.6 4.6"/></svg></button>
@@ -60,7 +85,12 @@
 <p id="note" class="unseen" aria-live="polite"></p>
 
 <script type="module">
-import * as THREE from 'three';
+// The library comes from one CDN, or from a second one if the first is blocked or silent.
+const THREE = await (async () => {
+  const first = import('https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.min.js'), spare = () => import('https://cdnjs.cloudflare.com/ajax/libs/three.js/0.188.0/three.module.min.js'); first.catch(() => {});
+  try { return await Promise.race([first, new Promise((_, no) => setTimeout(no, 9000))]); } catch { return Promise.any([first, spare()]); }
+})();
+const LITE = !!window.LITE;                                    // the page ran out of memory last time
 
 /* ───────────────────────────── CONFIG ───────────────────────────── */
 const CONFIG = {
@@ -115,7 +145,7 @@ if (DEV && query.has('plate')) CONFIG.text.plate = query.get('plate');
 if (DEV && query.has('note')) CONFIG.text.note = query.get('note');
 document.title = CONFIG.text.title;
 const CALM = DEV && query.has('calm') ? { matches: true } : matchMedia('(prefers-reduced-motion: reduce)');
-const PHONE = matchMedia('(pointer: coarse)').matches || Math.min(screen.width || 9999, screen.height || 9999) < 600;
+const PHONE = matchMedia('(pointer: coarse)').matches || Math.min(screen.width || 9999, screen.height || 9999) < 600, TEX = LITE ? .5 : PHONE ? .75 : 1;      // texture size
 
 /* ───────────────────────────── DIMENSIONS ───────────────────────── */
 const R = 1;                       // glass radius
@@ -304,6 +334,7 @@ const WOOD = /* glsl */`
     return c*(1.-.55*pore); }`;
 
 function bake(geometry, w, h, body, wrap = THREE.RepeatWrapping, space = THREE.SRGBColorSpace) {
+  w *= TEX; h *= TEX;
   const rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, colorSpace: space, wrapS: wrap, wrapT: wrap });
   const mat = new THREE.ShaderMaterial({ side: THREE.DoubleSide, depthTest: false,
     vertexShader: `varying vec3 vP; varying vec2 vU; void main(){ vP=position; vU=uv; gl_Position=vec4(uv*2.-1.,0.,1.); }`,
@@ -719,6 +750,8 @@ function sculpt(f, lo, hi, step) {
   const n = lo.map((l, k) => Math.ceil((hi[k] - l) / step) + 1), [nx, ny, nz] = n, D = new Float32Array(nx * ny * nz), id = new Int32Array(nx * ny * nz).fill(-1), at = (i, j, k) => (k * ny + j) * nx + i, pos = [], nor = [], idx = [];
   for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) D[at(i, j, k)] = f(lo[0] + i * step, lo[1] + j * step, lo[2] + k * step);
   for (let k = 0; k < nz - 1; k++) for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const o = at(i, j, k), in0 = D[o] < 0, up = nx, far = nx * ny;                              // most cells are empty or solid
+    if (D[o + 1] < 0 === in0 && D[o + up] < 0 === in0 && D[o + up + 1] < 0 === in0 && D[o + far] < 0 === in0 && D[o + far + 1] < 0 === in0 && D[o + far + up] < 0 === in0 && D[o + far + up + 1] < 0 === in0) continue;
     let c = 0, sx = 0, sy = 0, sz = 0;
     for (let e = 0; e < 12; e++) { const ax = e >> 2, u = e & 1, v = e >> 1 & 1, a = ax === 0 ? [0, u, v] : ax === 1 ? [u, 0, v] : [u, v, 0], b = a.slice(); b[ax] = 1;
       const da = D[at(i + a[0], j + a[1], k + a[2])], db = D[at(i + b[0], j + b[1], k + b[2])]; if (da < 0 === db < 0) continue; const t = da / (da - db); c++; sx += a[0] + (b[0] - a[0]) * t; sy += a[1] + (b[1] - a[1]) * t; sz += a[2] + (b[2] - a[2]) * t; }
@@ -810,10 +843,10 @@ const landing = (() => {
       s.clear(); return { map, wet };
     },
     occlude(mesh) {                                   // how much sky every vertex can see, stored once
-      const g = mesh.geometry, P = g.attributes.position, N3 = g.attributes.normal, F = g.attributes.aFx, reach = [.022, .05, .10, .18];
+      const g = mesh.geometry, P = g.attributes.position, N3 = g.attributes.normal, F = g.attributes.aFx, reach = [.022, .05, .10, .18], DX = [], DZ = []; for (let k = 0; k < 12; k++) { DX.push(Math.cos(k * .5236 + .2)); DZ.push(Math.sin(k * .5236 + .2)); }
       for (let i = 0; i < P.count; i++) {
-        const nx = N3.getX(i), nz = N3.getZ(i), y = P.getY(i) + Math.max(N3.getY(i), 0) * .004, x = P.getX(i) + nx * .012, z = P.getZ(i) + nz * .012; let sum = 0, all = 0;
-        for (let k = 0; k < 12; k++) { const a = k * .5236 + .2, dx = Math.cos(a), dz = Math.sin(a), w = .35 + Math.max(0, dx * nx + dz * nz + 1 - Math.hypot(nx, nz)); let t = 0;
+        const nx = N3.getX(i), nz = N3.getZ(i), y = P.getY(i) + Math.max(N3.getY(i), 0) * .004, x = P.getX(i) + nx * .012, z = P.getZ(i) + nz * .012, flat = 1 - Math.sqrt(nx * nx + nz * nz); let sum = 0, all = 0;
+        for (let k = 0; k < 12; k++) { const dx = DX[k], dz = DZ[k], w = .35 + Math.max(0, dx * nx + dz * nz + flat); let t = 0;
           for (const d of reach) t = Math.max(t, (height(x + dx * d, z + dz * d) - y) / d); sum += w * t / Math.sqrt(1 + t * t); all += w; }
         F.setW(i, clamp(1.06 - sum / all * 1.02, .20, 1));
       }
@@ -1467,7 +1500,7 @@ const cat = (() => {
 })();
 
 /* ───────────────────────────── WORLDS ───────────────────────────── */
-const worlds = [buildIstanbul(), buildWeingarten(), buildMeeting()]; let world = null, hour = 12;
+const makers = [buildIstanbul, buildWeingarten, buildMeeting], worlds = [null, null, null]; let world = null, hour = 12;
 function applySky() {
   setSky(world.night ? 0 : hour);
   const low = skyU.uLow.value, bright = low.r * .3 + low.g * .55 + low.b * .15, dim = .95 / (1 + bright * 1.55);                    // the evening outside stays quieter than the one in the glass
@@ -1476,10 +1509,13 @@ function applySky() {
   outTo.env = lerp(.60, .92, smooth(.1, .6, bright)); outTo.lamps = .45 + .55 * worldU.uLamp.value;
   if (world.aurora) { worldU.uAmbient.value.lerp(blendColor.set('#3f8f86'), .20).multiplyScalar(.80); glowTarget.lerp(blendColor.set('#1f6f62'), .30); }
 }
-// Everything a world needs is measured once, before it is ever seen.
-for (const w of worlds) { w.group.updateMatrixWorld(true); w.land = landing.survey(w.solid, w.sea); landing.use(w.land); landing.occlude(w.solid); if (w.fine) landing.occlude(w.fine); }
+// Everything a world needs is built and measured once, before it is ever seen: the first one now, the others while the box waits.
+function prepare(i) {
+  if (worlds[i]) return worlds[i]; const w = worlds[i] = makers[i]();
+  w.group.updateMatrixWorld(true); w.land = landing.survey(w.solid, w.sea); landing.use(w.land); landing.occlude(w.solid); if (w.fine) landing.occlude(w.fine); if (world) landing.use(world.land); return w;
+}
 function enter(i) {
-  if (world) inside.remove(world.group); world = worlds[i]; inside.add(world.group); landing.use(world.land); world.reset?.();
+  const next = prepare(i); if (world) inside.remove(world.group); world = next; inside.add(world.group); landing.use(world.land); world.reset?.();
   for (let k = 0; k < GLOWS; k++) { const g = world.glows[k], c = worldU.uGlowCol.value[k]; if (g) { worldU.uGlowPos.value[k].set(g[0], g[1], g[2], g[3]); c.setRGB(1, .47, .15).multiplyScalar(g[4]); } else { worldU.uGlowPos.value[k].set(0, 0, 0, .001); c.setRGB(0, 0, 0); } }
   smoke.src.forEach((s, k) => { const v = world.vents[k]; v ? s.set(v.x, v.y, v.z, .75) : s.set(0, 0, 0, 0); });
   cat.sit(world.perch); cat.follow(world.watch || world.gulls || null); applySky(); skyU.uAurora.value = world.aurora || 0;
@@ -1954,11 +1990,12 @@ canvas.addEventListener('wheel', e => { e.preventDefault(); if (gift.ready) zoom
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('resize', resize);
 addEventListener('blur', letGo);
-canvas.addEventListener('webglcontextlost', e => e.preventDefault()); canvas.addEventListener('webglcontextrestored', () => location.reload());      // phones may reclaim the graphics memory in the background
+canvas.addEventListener('webglcontextlost', e => e.preventDefault()); canvas.addEventListener('webglcontextrestored', () => location.reload());
+canvas.addEventListener('webglcontextlost', () => { const again = () => { if (document.hidden) { document.addEventListener('visibilitychange', again, { once: true }); return; } try { const n = +sessionStorage.getItem('globe-lost') || 0; if (n > 2) return; sessionStorage.setItem('globe-lost', n + 1); } catch { return; } location.reload(); }; setTimeout(again, 3000); });      // phones may reclaim the graphics memory in the background
 
 /* ───────────────────────────── SOUND ────────────────────────────── */
 // Everything is made here, from sines and noise. The raw material is prepared while the page loads, so the tap stays light.
-const orchestra = (() => {
+const makeOrchestra = () => {
   const RATE = 44100, TAU = Math.PI * 2, rnd = rng(19), noise = () => rnd() * 2 - 1;
   const make = (sec, f) => { const a = new Float32Array(sec * RATE | 0); f(a); let m = 0; for (const v of a) m = Math.max(m, Math.abs(v)); if (m) for (let i = 0; i < a.length; i++) a[i] /= m; return a; };
   // soft wind: noise with the treble taken off, its end folded into its beginning so it loops without a seam
@@ -2021,7 +2058,8 @@ const orchestra = (() => {
       },
     };
   };
-})();
+};
+let players = null; const orchestra = ctx => { orchestra.tune(); return players(ctx); }; orchestra.tune = () => { players ??= makeOrchestra(); };
 const sound = (() => {
   const button = document.getElementById('sound'), KEY = 'globe-muted'; let play = null, muted = false, sleep = 0;
   try { muted = localStorage.getItem(KEY) === '1'; } catch {}
@@ -2139,7 +2177,7 @@ const gift = (() => {
 /* ───────────────────────────── QUALITY ──────────────────────────── */
 // Watches the real frame rate and gives up the least visible things first. It never climbs back, so nothing flickers.
 const quality = (() => {
-  const Q = CONFIG.quality, L = Q.levels, SLOW = PHONE ? Q.slowPhone : Q.slow; let level = DEV && query.has('q') ? clamp(+query.get('q'), 0, L.length - 1) : PHONE ? 1 : 0, n = 0, sum = 0, skip = 90, from = -1, before = 0, locked = DEV && query.has('q'), flakes = 1, count = 0;
+  const Q = CONFIG.quality, L = Q.levels, SLOW = PHONE ? Q.slowPhone : Q.slow; let level = DEV && query.has('q') ? clamp(+query.get('q'), 0, L.length - 1) : LITE ? 3 : PHONE ? 1 : 0, n = 0, sum = 0, skip = 90, from = -1, before = 0, locked = DEV && query.has('q'), flakes = 1, count = 0;
   function apply(i) {
     level = i; const q = L[i]; if (keyLight.shadow.mapSize.x !== q.shadow) { keyLight.shadow.mapSize.set(q.shadow, q.shadow); keyLight.shadow.map?.dispose(); keyLight.shadow.map = null; } post.samples(q.msaa); flakes = q.flakes; resize(); renderer.shadowMap.needsUpdate = true; n = sum = 0; skip = 40;
   }
@@ -2194,14 +2232,20 @@ hour = DEV && query.has('hour') ? +query.get('hour') : now.getHours() + now.getM
 if (!DEV || !query.has('hour')) setInterval(() => { const d = new Date(); hour = d.getHours() + d.getMinutes() / 60; applySky(); }, 60000);
 quality.apply(quality.level);
 
-const hand = await loadFont();
+const hand = CONFIG.text.plate || CONFIG.text.note ? await loadFont() : (loadFont(), `"${CONFIG.font.family}",${CONFIG.font.fallback}`);      // only engraved words have to wait for the font
 document.documentElement.style.setProperty('--hand', hand);
 if (CONFIG.text.plate) buildPlate(hand); if (CONFIG.text.note) frost.write(hand);
-globe.visible = true; for (const k of [1, 2, 0]) { enter((FIRST + k) % 3); renderer.shadowMap.needsUpdate = true; draw(0); } globe.visible = false;             // every world is uploaded and compiled before anyone looks
+const warm = i => { globe.visible = true; enter(i); renderer.shadowMap.needsUpdate = true; draw(0); if (i !== FIRST) { enter(FIRST); renderer.shadowMap.needsUpdate = true; draw(0); } globe.visible = false; };      // uploaded and compiled before anyone looks
+warm(FIRST);
 if (DEV && !query.has('box')) gift.done();                     // previews go straight to the globe
 play();
-canvas.classList.add('ready');
-if (DEV) window.__globe = { PHONE, wreath, bokeh, outU, outTo, post, table, THREE, renderer, scene, camera, view, setSky, draw, CONFIG, worldU, keyLight, resize, body, snow, landing, cat, worlds, frost, gift, senses, sound, orchestra, quality, whiteout, finale, VEILED, enter, applySky, setHour(h) { hour = h; applySky(); uSkyGlow.value.copy(glowTarget); }, get world() { return world; } };
+canvas.classList.add('ready'); window.pageUp();
+(async () => {                                               // the rest is made behind the closed box; whatever a quick tap leaves undone waits for the whiteout
+  const pause = () => new Promise(ok => setTimeout(ok, 120)), idle = () => gift.S.state === 'closed';
+  await pause(); await pause(); if (idle()) orchestra.tune();
+  for (const k of [1, 2]) { const i = (FIRST + k) % 3; await pause(); if (!idle()) return; prepare(i); await pause(); if (!idle()) return; warm(i); }
+})();
+if (DEV) window.__globe = { PHONE, wreath, bokeh, outU, outTo, post, table, THREE, renderer, scene, camera, view, setSky, draw, CONFIG, worldU, keyLight, resize, body, snow, landing, cat, worlds, frost, gift, senses, sound, orchestra, quality, prepare, whiteout, finale, VEILED, enter, applySky, setHour(h) { hour = h; applySky(); uSkyGlow.value.copy(glowTarget); }, get world() { return world; } };
 </script>
 </body>
 </html>
